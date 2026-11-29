@@ -1,0 +1,34 @@
+name: Uptime check
+
+# Polls the bot's /health endpoint over SSH (no public port needed).
+# A failed run makes GitHub email you, and the history in the Actions tab is your uptime log.
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/ssh-setup
+        with:
+          host: ${{ secrets.VM_HOST }}
+          user: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          port: ${{ secrets.VM_SSH_PORT || '22' }}
+
+      - name: Check /health
+        run: |
+          body=$(ssh vm "curl -sS http://localhost:5000/health") || { echo "::error::VM or app unreachable"; exit 1; }
+          echo "$body" | jq .
+          status=$(echo "$body" | jq -r .status)
+          echo "### Carbot: $status" >> "$GITHUB_STEP_SUMMARY"
+          echo "$body" | jq -r '.checks | to_entries[] | "- **\(.key)**: \(.value.status) (\(.value.description))"' >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" != "Healthy" ]; then
+            echo "::error::Carbot is $status"
+            ssh vm "docker logs --tail 50 carbot-app"
+            exit 1
+          fi

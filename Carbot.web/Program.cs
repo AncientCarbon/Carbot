@@ -31,8 +31,13 @@ builder.Services.AddSingleton<PromptStore>();
 builder.Services.AddSingleton<SlashModule>();
 builder.Services.AddHostedService<DiscordBotService>();
 
+builder.Services.AddHealthChecks()
+    .AddCheck<DatabaseHealthCheck>("database")
+    .AddCheck<DiscordHealthCheck>("discord");
+
 var app = builder.Build();
 app.UseStaticFiles();
+app.MapCarbotHealthChecks();
 
 
 app.MapGet("/", async (PromptStore prompts) =>
@@ -95,6 +100,18 @@ app.MapGet("/", async (PromptStore prompts) =>
 </div>
 
 <script>
+// Build list items with DOM APIs; prompt text is only ever inserted as text, never parsed as HTML.
+function renderList(listEl, items) {
+    listEl.replaceChildren(...items.map((text, i) => {
+        const li = document.createElement('li');
+        const index = document.createElement('span');
+        index.className = 'index';
+        index.textContent = `#${i + 1}`;
+        li.append(index, text);
+        return li;
+    }));
+}
+
 async function refreshPrompts() {
     try {
         const [truthsRes, daresRes] = await Promise.all([
@@ -110,14 +127,8 @@ async function refreshPrompts() {
         const truths = await truthsRes.json();
         const dares = await daresRes.json();
 
-        const truthsList = document.getElementById('truths-list');
-        const daresList = document.getElementById('dares-list');
-
-        truthsList.innerHTML = truths.map((t, i) =>
-            `<li><span class="index">#${i + 1}</span>${t}</li>`).join('');
-
-        daresList.innerHTML = dares.map((d, i) =>
-            `<li><span class="index">#${i + 1}</span>${d}</li>`).join('');
+        renderList(document.getElementById('truths-list'), truths);
+        renderList(document.getElementById('dares-list'), dares);
     } catch (err) {
         console.error('Error refreshing prompts:', err);
     }
@@ -143,24 +154,14 @@ app.MapGet("/dares", async (PromptStore prompts) =>
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<CarbotDbContext>();
+    var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("DatabaseInitializer");
 
-    // Create tables based on the model if they don't exist yet
-    db.Database.EnsureCreated();
-
-    // Seed only if Prompts table is empty
-    if (!db.Prompts.Any())
-    {
-        db.Prompts.AddRange(
-            new Prompt { Type = PromptType.Truth, Text = "What is your biggest irrational fear?" },
-            new Prompt { Type = PromptType.Truth, Text = "Have you ever lied about something serious?" },
-            new Prompt { Type = PromptType.Truth, Text = "Who is your crush currently?" },
-            new Prompt { Type = PromptType.Dare, Text = "Eat healthier today" },
-            new Prompt { Type = PromptType.Dare, Text = "Drink some water" },
-            new Prompt { Type = PromptType.Dare, Text = "Do 10 push-ups" }
-        );
-        db.SaveChanges();
-    }
+    // Apply pending EF Core migrations, then seed default prompts if the table is empty
+    DatabaseInitializer.Initialize(db, logger);
 }
 
 
 app.Run();
+
+// Exposes the implicit Program class to the integration tests (WebApplicationFactory<Program>).
+public partial class Program { }

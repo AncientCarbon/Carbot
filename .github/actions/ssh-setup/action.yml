@@ -1,0 +1,35 @@
+name: SSH setup
+description: Configure an SSH alias "vm" for the deployment VM
+inputs:
+  host:
+    required: true
+  user:
+    required: true
+  key:
+    required: true
+  port:
+    required: false
+    default: "22"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        VM_HOST: ${{ inputs.host }}
+        VM_USER: ${{ inputs.user }}
+        VM_KEY: ${{ inputs.key }}
+        VM_PORT: ${{ inputs.port }}
+      run: |
+        mkdir -p ~/.ssh && chmod 700 ~/.ssh
+        printf '%s\n' "$VM_KEY" > ~/.ssh/id_deploy
+        chmod 600 ~/.ssh/id_deploy
+        ssh-keyscan -p "$VM_PORT" -H "$VM_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+        cat >> ~/.ssh/config <<CFG
+        Host vm
+          HostName $VM_HOST
+          Port $VM_PORT
+          User $VM_USER
+          IdentityFile ~/.ssh/id_deploy
+          IdentitiesOnly yes
+          ConnectTimeout 15
+        CFG
