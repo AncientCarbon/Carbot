@@ -73,6 +73,10 @@ jobs:
         # GHCR requires lowercase repository names
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
+      # QEMU isn't strictly needed (the Dockerfile cross-compiles), but it keeps the
+      # arm64 build working if a RUN step is ever added to the runtime stage.
+      - uses: docker/setup-qemu-action@v3
+
       - uses: docker/setup-buildx-action@v3
 
       - name: Log in to GHCR
@@ -89,6 +93,8 @@ jobs:
         with:
           context: ./Carbot.web
           push: ${{ github.event_name != 'pull_request' }}
+          # amd64 for regular servers/local dev, arm64 for the Oracle Ampere VM
+          platforms: linux/amd64,linux/arm64
           build-args: |
             APP_VERSION=${{ github.sha }}
           tags: |
@@ -137,6 +143,12 @@ jobs:
             docker compose pull carbot && \
             docker compose up -d --no-build --remove-orphans && \
             docker image prune -f"
+
+      # The GITHUB_TOKEN used to log in expires when the job ends anyway,
+      # but don't leave it lying around in ~/.docker/config.json on the VM.
+      - name: Log out of GHCR on VM
+        if: always()
+        run: ssh vm "docker logout ghcr.io" || true
 
       # Passes only when /health is Healthy (DB + Discord connected)
       # AND reports this commit's SHA, i.e. the new version is really live.
