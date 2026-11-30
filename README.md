@@ -111,6 +111,10 @@ and the integration tests apply every migration to a real Postgres 15 before the
 6. **Staging:** create `~/carbot-staging/.env` on the VM, a copy of the production one but with the
    staging bot's `DISCORD_TOKEN`, the test server's `TEST_SERVER`, its own Postgres password, and
    `CARBOT_HOST_PORT=5001` and `POSTGRES_HOST_PORT=5433`.
+   Keep `Host=db;Port=5432` in the connection string: inside Docker, Postgres always listens on 5432, and
+   `POSTGRES_HOST_PORT` only changes the port on the VM itself. Avoid `$` in values, because Compose reads it as a
+   variable reference. Every deploy and restart checks the `.env` first (`scripts/validate-env.sh`) and names
+   any setting that's wrong, without printing its value.
 7. Push to `main`.
 
 ## Monitoring

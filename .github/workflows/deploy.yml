@@ -49,6 +49,10 @@ jobs:
           ssh vm "mkdir -p $REMOTE_DIR"
           scp docker-compose.yml vm:$REMOTE_DIR/docker-compose.yml
 
+      # Fails fast, with a readable message, on common .env mistakes (never prints values).
+      - name: Validate .env
+        run: ssh vm "bash -s -- $REMOTE_DIR" < scripts/validate-env.sh
+
       - name: Pull image and restart
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}

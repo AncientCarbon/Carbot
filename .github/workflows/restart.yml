@@ -29,6 +29,10 @@ jobs:
           key: ${{ secrets.VM_SSH_KEY }}
           port: ${{ secrets.VM_SSH_PORT || '22' }}
 
+      # Fails fast, with a readable message, on common .env mistakes (never prints values).
+      - name: Validate .env
+        run: ssh vm "bash -s -- $REMOTE_DIR" < scripts/validate-env.sh
+
       - name: Recreate app container
         run: |
           ssh vm "cd $REMOTE_DIR && \
