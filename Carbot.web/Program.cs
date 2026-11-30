@@ -10,8 +10,8 @@ var builder = WebApplication.CreateBuilder(args);
 // Discord client config
 builder.Services.AddSingleton(new DiscordSocketClient(new DiscordSocketConfig
 {
-    GatewayIntents = GatewayIntents.Guilds | GatewayIntents.GuildVoiceStates,
-    AlwaysDownloadUsers = true,
+    GatewayIntents = GatewayIntents.Guilds,
+    AlwaysDownloadUsers = false,
     LogLevel = LogSeverity.Info
 }));
 
