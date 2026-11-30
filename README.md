@@ -9,26 +9,46 @@ and deploys automatically from GitHub Actions.
 ```
  developer ──git push──▶ GitHub ──▶ GitHub Actions
                                      │
-                                     ├─ 1. Build & test   (dotnet test: unit + integration)
-                                     ├─ 2. Build image    (Docker → ghcr.io/ancientcarbon/carbot:<sha>)
-                                     └─ 3. Deploy (main)  (SSH → VM: docker compose pull && up -d, then smoke test)
+                                     ├─ 1. Build & test          (unit + integration tests, migration check)
+                                     ├─ 2. Build image           (Docker, amd64 + arm64 → ghcr.io/ancientcarbon/carbot:<sha>)
+                                     ├─ 3. Deploy to staging     (automatic, then health check)
+                                     └─ 4. Deploy to production  (after manual approval, same image, then health check)
                                                   │
                                                   ▼
-                                   VM ── docker compose
-                                         ├─ carbot-app      (bot + web UI on :5000)
-                                         └─ carbot-postgres (data in a named volume, localhost only)
+                       VM ── ~/carbot          (production: live bot, web UI :5000, own Postgres)
+                          └─ ~/carbot-staging  (staging: test bot in the test server, web UI :5001, own Postgres)
 ```
 
-| Trigger | Test | Build image | Push image | Deploy |
-|---|---|---|---|---|
-| Pull request to `main` | ✅ | ✅ | – | – |
-| Push / merge to `main` | ✅ | ✅ | ✅ | ✅ |
-| Manual "Run workflow" | ✅ | ✅ | ✅ | ✅ |
+| Trigger | Test | Build image | Push image | Staging | Production |
+|---|---|---|---|---|---|
+| Pull request to `main` | ✅ | ✅ | – | – | – |
+| Push / merge to `main` | ✅ | ✅ | ✅ | ✅ automatic | ✅ after approval |
+| Manual "Run workflow" on `main` | ✅ | ✅ | ✅ | ✅ automatic | ✅ after approval |
 
 Each stage only runs if the one before it passed, so a failing test never reaches the VM.
-Images are tagged with the commit SHA, so every deploy can be traced back to a commit.
+Images are tagged with the commit SHA, so every deploy can be traced back to a commit, and production
+always gets the exact image that was already running in staging. Nothing is rebuilt between environments.
 Slash commands are registered per guild on startup, and Discord applies guild commands right away,
 so changes go live as soon as the pipeline finishes.
+
+### Environments
+
+Both environments run the same image and the same `docker-compose.yml`. They differ only in their `.env`:
+
+| | Production | Staging |
+|---|---|---|
+| Folder on VM | `~/carbot` | `~/carbot-staging` |
+| Discord bot | live bot | separate test application, only in the test server |
+| `TEST_SERVER` | real server ID | test server ID |
+| Containers | `carbot-app`, `carbot-postgres` | `carbot-staging-app`, `carbot-staging-postgres` |
+| Database | own volume | own volume, so test data never touches real prompts |
+| Web UI | `CARBOT_HOST_PORT` unset (5000) | `CARBOT_HOST_PORT=5001` |
+| Postgres (localhost) | `POSTGRES_HOST_PORT` unset (5432) | `POSTGRES_HOST_PORT=5433` |
+
+**Releasing a change:** merge to `main`. Staging updates automatically within a few minutes, so try the
+change with the staging bot. Then open the run in the Actions tab and approve or reject production.
+If a newer push lands while an older run is still waiting, reject the older one, so production never
+gets an image older than what's in staging.
 
 ## Running locally
 
@@ -85,8 +105,13 @@ and the integration tests apply every migration to a real Postgres 15 before the
    | `VM_SSH_KEY` | contents of the private key `carbot_deploy` |
    | `VM_SSH_PORT` | *(optional)* defaults to 22 |
 
-5. Push to `main`. The pipeline deploys to the GitHub environment `production`, which you can see
-   under repo → Environments.
+5. **Production approval:** repo → Settings → Environments → `production` → Required reviewers → add
+   yourself. Without it, production deploys right after staging with no gate. Both environments are
+   created automatically by the first deploy that uses them.
+6. **Staging:** create `~/carbot-staging/.env` on the VM, a copy of the production one but with the
+   staging bot's `DISCORD_TOKEN`, the test server's `TEST_SERVER`, its own Postgres password, and
+   `CARBOT_HOST_PORT=5001` and `POSTGRES_HOST_PORT=5433`.
+7. Push to `main`.
 
 ## Monitoring
 
@@ -96,15 +121,34 @@ and the integration tests apply every migration to a real Postgres 15 before the
 | `/health` | 200 only if the database **and** the Discord gateway connection are healthy, otherwise 503. Includes the deployed commit SHA and uptime. |
 
 - The deploy job only passes once `/health` is Healthy **and** reports the commit that was just built.
-- `.github/workflows/uptime.yml` checks `/health` over SSH every 30 minutes. Failed runs email you,
-  and the Actions tab doubles as an uptime history.
-- Logs: `ssh <vm> docker logs -f carbot-app`
+- `.github/workflows/uptime.yml` checks `/health` of both environments over SSH every 30 minutes
+  (GitHub runs schedules on a best-effort basis, so gaps can be longer). Failed runs email you, and the
+  Actions tab doubles as an uptime history.
+- Logs: `docker logs -f carbot-app` (production) or `docker logs -f carbot-staging-app` (staging) on the VM.
+
+### Recovery
+
+- **Self-healing:** if the bot stays disconnected from Discord for more than 5 minutes
+  (`DISCORD_WATCHDOG_MINUTES` in `.env`, `0` turns it off), the app exits and Docker's
+  `restart: always` starts a fresh container. Short network blips are left to Discord.Net's own reconnect.
+- **Restart button:** Actions → **Restart bot** → Run workflow → pick `production` or `staging`. It recreates
+  the container (so `.env` changes such as a new token take effect), keeps the deployed image, and waits for
+  `/health` to go green. No VM login needed.
+- **By hand on the VM:** `cd ~/carbot && docker compose up -d --force-recreate carbot`. Each deploy records
+  the image it deployed as `CARBOT_IMAGE` in that environment's `.env`, so manual commands reuse it rather
+  than `:latest`, which may be a newer build that hasn't been approved for production yet.
+- **A restart won't fix an invalid token.** If `/health` stays Unhealthy and the logs mention authentication
+  or code 4004, the token was reset: put the new one in `.env`, then restart.
 
 ## Rolling back
 
-Every build is kept in GHCR under its commit SHA. To roll back, either revert the commit and push,
-or redeploy an older image by hand on the VM:
+Every build is kept in GHCR under its commit SHA. To roll back, either revert the commit and push (it goes
+through staging and approval like any change), or point an environment at an older image by hand on the VM:
 
 ```bash
-cd ~/carbot && CARBOT_IMAGE=ghcr.io/ancientcarbon/carbot:<old-sha> docker compose up -d --no-build
+cd ~/carbot
+sed -i 's#^CARBOT_IMAGE=.*#CARBOT_IMAGE=ghcr.io/ancientcarbon/carbot:<old-sha>#' .env
+docker compose pull carbot && docker compose up -d --no-build
 ```
+
+The next deploy overwrites `CARBOT_IMAGE` again.

@@ -7,10 +7,8 @@ on:
     branches: [main]
   workflow_dispatch: # manual "redeploy" button in the Actions tab
 
-# Never run two deploys at once; a newer push waits for the running one.
-concurrency:
-  group: ci-cd-${{ github.ref }}
-  cancel-in-progress: false
+# Deploys are serialised per environment inside deploy.yml, so tests and image
+# builds for a new push can run while an older run is waiting for production approval.
 
 env:
   DOTNET_NOLOGO: true
@@ -104,66 +102,31 @@ jobs:
           cache-to: type=gha,mode=max
 
   # ---------------------------------------------------------------- CD
-  deploy:
-    name: Deploy to VM
+  # main -> staging (automatic) -> production (after manual approval in the Actions tab).
+  # Both deploy the same image that was built and tested above; nothing is rebuilt.
+  deploy-staging:
+    name: Deploy to staging
     needs: image
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    environment: production
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: staging
+      remote_dir: ~/carbot-staging
+      image: ${{ needs.image.outputs.image }}:${{ github.sha }}
+    secrets: inherit
     permissions:
       contents: read
       packages: read
-    env:
-      IMAGE: ${{ needs.image.outputs.image }}:${{ github.sha }}
-      REMOTE_DIR: ~/carbot
-    steps:
-      - uses: actions/checkout@v4
 
-      - uses: ./.github/actions/ssh-setup
-        with:
-          host: ${{ secrets.VM_HOST }}
-          user: ${{ secrets.VM_USER }}
-          key: ${{ secrets.VM_SSH_KEY }}
-          port: ${{ secrets.VM_SSH_PORT || '22' }}
-
-      - name: Upload compose file
-        run: |
-          ssh vm "mkdir -p $REMOTE_DIR"
-          scp docker-compose.yml vm:$REMOTE_DIR/docker-compose.yml
-
-      - name: Pull new image and restart
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          # token goes over stdin so it never shows up in a process list
-          echo "$GHCR_TOKEN" | ssh vm "docker login ghcr.io -u ${{ github.actor }} --password-stdin"
-          ssh vm "cd $REMOTE_DIR && \
-            test -f .env || { echo '::error::$REMOTE_DIR/.env missing on VM'; exit 1; } && \
-            export CARBOT_IMAGE=$IMAGE && \
-            docker compose pull carbot && \
-            docker compose up -d --no-build --remove-orphans && \
-            docker image prune -f"
-
-      # The GITHUB_TOKEN used to log in expires when the job ends anyway,
-      # but don't leave it lying around in ~/.docker/config.json on the VM.
-      - name: Log out of GHCR on VM
-        if: always()
-        run: ssh vm "docker logout ghcr.io" || true
-
-      # Passes only when /health is Healthy (DB + Discord connected)
-      # AND reports this commit's SHA, i.e. the new version is really live.
-      - name: Smoke test
-        run: |
-          for i in $(seq 1 30); do
-            body=$(ssh vm "curl -sS http://localhost:5000/health" 2>/dev/null || true)
-            if echo "$body" | jq -e --arg v "$GITHUB_SHA" '.status == "Healthy" and .version == $v' > /dev/null 2>&1; then
-              echo "Carbot $GITHUB_SHA is live and healthy."
-              echo "$body" | jq .
-              exit 0
-            fi
-            echo "Waiting for healthy app... ($i/30) ${body:-no response}"
-            sleep 3
-          done
-          echo "::error::App did not become healthy on version $GITHUB_SHA"
-          ssh vm "docker logs --tail 100 carbot-app"
-          exit 1
+  deploy-production:
+    name: Deploy to production
+    needs: [image, deploy-staging]
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: production   # protected: waits for a required reviewer to approve
+      remote_dir: ~/carbot
+      image: ${{ needs.image.outputs.image }}:${{ github.sha }}
+    secrets: inherit
+    permissions:
+      contents: read
+      packages: read

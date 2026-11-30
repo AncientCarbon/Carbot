@@ -1,7 +1,8 @@
 name: Uptime check
 
-# Polls the bot's /health endpoint over SSH (no public port needed).
+# Polls each environment's /health endpoint over SSH (no public port needed).
 # A failed run makes GitHub email you, and the history in the Actions tab is your uptime log.
+# Note: GitHub runs scheduled workflows on a best-effort basis, so gaps between runs can be longer.
 on:
   schedule:
     - cron: "*/30 * * * *"
@@ -9,7 +10,16 @@ on:
 
 jobs:
   check:
+    name: ${{ matrix.environment }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false # a broken staging must not hide the production result
+      matrix:
+        include:
+          - environment: production
+            remote_dir: ~/carbot
+          - environment: staging
+            remote_dir: ~/carbot-staging
     steps:
       - uses: actions/checkout@v4
 
@@ -21,14 +31,4 @@ jobs:
           port: ${{ secrets.VM_SSH_PORT || '22' }}
 
       - name: Check /health
-        run: |
-          body=$(ssh vm "curl -sS http://localhost:5000/health") || { echo "::error::VM or app unreachable"; exit 1; }
-          echo "$body" | jq .
-          status=$(echo "$body" | jq -r .status)
-          echo "### Carbot: $status" >> "$GITHUB_STEP_SUMMARY"
-          echo "$body" | jq -r '.checks | to_entries[] | "- **\(.key)**: \(.value.status) (\(.value.description))"' >> "$GITHUB_STEP_SUMMARY"
-          if [ "$status" != "Healthy" ]; then
-            echo "::error::Carbot is $status"
-            ssh vm "docker logs --tail 50 carbot-app"
-            exit 1
-          fi
+        run: bash scripts/check-health.sh "${{ matrix.environment }}" "${{ matrix.remote_dir }}"

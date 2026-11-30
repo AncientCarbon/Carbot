@@ -1,0 +1,42 @@
+name: Restart bot
+
+# Manual "restart" button: Actions tab -> Restart bot -> Run workflow -> pick an environment.
+# Recreates the app container (so .env changes such as a new Discord token are picked up),
+# keeps the currently deployed image, then waits until /health is green again.
+# Not gated by the production approval on purpose: restarting doesn't change what's deployed.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Which bot to restart
+        type: choice
+        options: [production, staging]
+        default: production
+
+jobs:
+  restart:
+    name: Restart ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    env:
+      REMOTE_DIR: ${{ inputs.environment == 'production' && '~/carbot' || '~/carbot-staging' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/ssh-setup
+        with:
+          host: ${{ secrets.VM_HOST }}
+          user: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          port: ${{ secrets.VM_SSH_PORT || '22' }}
+
+      - name: Recreate app container
+        run: |
+          ssh vm "cd $REMOTE_DIR && \
+            test -f .env || { echo '::error::$REMOTE_DIR/.env missing on VM'; exit 1; } && \
+            img=\$(docker inspect \$(docker compose ps -aq carbot) --format '{{.Config.Image}}' 2>/dev/null); \
+            if [ -n \"\$img\" ]; then export CARBOT_IMAGE=\"\$img\"; fi; \
+            echo \"Restarting with image: \${CARBOT_IMAGE:-(from .env)}\"; \
+            docker compose up -d --no-build --force-recreate carbot"
+
+      - name: Wait until healthy
+        run: bash scripts/check-health.sh "${{ inputs.environment }}" "$REMOTE_DIR" 40

@@ -27,9 +27,11 @@ if (string.IsNullOrWhiteSpace(dbConnectionString))
 builder.Services.AddDbContextFactory<CarbotDbContext>(options =>
     options.UseNpgsql(dbConnectionString));
 
+builder.Services.AddSingleton<BotStatus>();
 builder.Services.AddSingleton<PromptStore>();
 builder.Services.AddSingleton<SlashModule>();
 builder.Services.AddHostedService<DiscordBotService>();
+builder.Services.AddHostedService<DiscordWatchdog>();
 
 builder.Services.AddHealthChecks()
     .AddCheck<DatabaseHealthCheck>("database")
