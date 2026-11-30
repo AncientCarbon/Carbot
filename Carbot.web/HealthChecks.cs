@@ -30,12 +30,25 @@ public class DatabaseHealthCheck : IHealthCheck
     }
 }
 
-/// <summary>Healthy when the bot is connected to the Discord gateway.</summary>
+/// <summary>Bot state shared between DiscordBotService (writes) and DiscordHealthCheck (reads).</summary>
+public class BotStatus
+{
+    public volatile bool LoginStarted;
+    public volatile bool CommandsRegistered;
+    public volatile string? RegistrationError;
+}
+
+/// <summary>Healthy when the bot is connected to the Discord gateway AND its slash commands are registered.</summary>
 public class DiscordHealthCheck : IHealthCheck
 {
     private readonly DiscordSocketClient _client;
+    private readonly BotStatus _status;
 
-    public DiscordHealthCheck(DiscordSocketClient client) => _client = client;
+    public DiscordHealthCheck(DiscordSocketClient client, BotStatus status)
+    {
+        _client = client;
+        _status = status;
+    }
 
     public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct = default)
     {
@@ -43,13 +56,20 @@ public class DiscordHealthCheck : IHealthCheck
         var data = new Dictionary<string, object>
         {
             ["connectionState"] = state.ToString(),
+            ["commandsRegistered"] = _status.CommandsRegistered,
             ["latencyMs"] = _client.Latency,
             ["guilds"] = _client.Guilds.Count,
         };
 
-        return Task.FromResult(state == ConnectionState.Connected
-            ? HealthCheckResult.Healthy("Connected to Discord", data)
-            : HealthCheckResult.Unhealthy($"Discord connection state: {state}", data: data));
+        if (state != ConnectionState.Connected)
+        {
+            return Task.FromResult(HealthCheckResult.Unhealthy($"Discord connection state: {state}", data: data));
+        }
+
+        return Task.FromResult(_status.CommandsRegistered
+            ? HealthCheckResult.Healthy("Connected to Discord, slash commands registered", data)
+            : HealthCheckResult.Unhealthy(
+                $"Connected, but slash commands are not registered: {_status.RegistrationError ?? "pending"}", data: data));
     }
 }
 

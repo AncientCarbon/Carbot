@@ -17,8 +17,9 @@ public class DiscordBotService : BackgroundService
     private readonly InteractionService _interactions;
     private readonly IServiceProvider _services;
     private readonly ILogger<DiscordBotService> _logger;
+    private readonly BotStatus _status;
 
-    private bool _registered;
+    private bool _modulesAdded;
     private ulong _guildId;
     private string? _token;
 
@@ -26,12 +27,14 @@ public class DiscordBotService : BackgroundService
         DiscordSocketClient client,
         InteractionService interactions,
         IServiceProvider services,
-        ILogger<DiscordBotService> logger)
+        ILogger<DiscordBotService> logger,
+        BotStatus status)
     {
         _client = client;
         _interactions = interactions;
         _services = services;
         _logger = logger;
+        _status = status;
     }
 
     public override async Task StartAsync(CancellationToken cancellationToken)
@@ -45,6 +48,7 @@ public class DiscordBotService : BackgroundService
             !ulong.TryParse(guildIdStr, out _guildId))
         {
             _logger.LogError("Set tokens DISCORD_TOKEN and TEST_SERVER in .env");
+            _status.RegistrationError = "DISCORD_TOKEN or TEST_SERVER missing/invalid in .env";
             return;
         }
         _client.Log += msg => { _logger.LogInformation("{Msg}", msg.ToString()); return Task.CompletedTask; };
@@ -67,16 +71,33 @@ public class DiscordBotService : BackgroundService
             }
         };
 
-        _client.Ready += async() =>
+        // Ready fires on every (re)connect: register once, and retry on the next Ready if it failed.
+        // The outcome is exposed on /health, so a deploy with a wrong TEST_SERVER (or a bot that
+        // isn't invited to that server) fails its health check instead of silently having no commands.
+        _client.Ready += async () =>
         {
-            if (_registered) return;
-            _registered = true;
+            if (_status.CommandsRegistered) return;
+            try
+            {
+                if (!_modulesAdded)
+                {
+                    await _interactions.AddModuleAsync<SlashModule>(_services);
+                    _modulesAdded = true;
+                }
+                await _interactions.RegisterCommandsToGuildAsync(_guildId);
 
-            await _interactions.AddModuleAsync<SlashModule>(_services);
-            await _interactions.RegisterCommandsToGuildAsync(_guildId);
-
-            _logger.LogInformation("Slash commands synced to guild {GuildId}", _guildId);
-            _logger.LogInformation("Commands: {Commands}", string.Join(", ", _interactions.SlashCommands));
+                _status.CommandsRegistered = true;
+                _status.RegistrationError = null;
+                _logger.LogInformation("Slash commands synced to guild {GuildId}", _guildId);
+                _logger.LogInformation("Commands: {Commands}", string.Join(", ", _interactions.SlashCommands));
+            }
+            catch (Exception ex)
+            {
+                _status.RegistrationError = $"Registering commands to guild {_guildId} failed: {ex.Message}";
+                _logger.LogError(ex,
+                    "Could not register slash commands to guild {GuildId}. Is TEST_SERVER right, and is the bot invited there with the applications.commands scope?",
+                    _guildId);
+            }
         };
         await base.StartAsync(cancellationToken);
     }
@@ -88,6 +109,7 @@ public class DiscordBotService : BackgroundService
             _logger.LogWarning("Discord bot not started because token is missing");
             return;
         }
+        _status.LoginStarted = true; // arms the watchdog
         await _client.LoginAsync(TokenType.Bot, _token);
         await _client.StartAsync();
 

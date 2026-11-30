@@ -1,0 +1,84 @@
+name: Deploy
+
+# Reusable deploy, called once per environment by ci-cd.yml.
+# Staging and production run the exact same steps with the exact same image;
+# only the target folder on the VM (and therefore its .env) differs.
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: GitHub environment name (staging / production)
+        type: string
+        required: true
+      remote_dir:
+        description: Folder on the VM holding this environment's .env
+        type: string
+        required: true
+      image:
+        description: Full image reference to deploy (registry/name:sha)
+        type: string
+        required: true
+
+jobs:
+  deploy:
+    name: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    # One deploy per environment at a time; a newer one waits instead of interrupting.
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read
+    env:
+      IMAGE: ${{ inputs.image }}
+      REMOTE_DIR: ${{ inputs.remote_dir }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/ssh-setup
+        with:
+          host: ${{ secrets.VM_HOST }}
+          user: ${{ secrets.VM_USER }}
+          key: ${{ secrets.VM_SSH_KEY }}
+          port: ${{ secrets.VM_SSH_PORT || '22' }}
+
+      - name: Upload compose file
+        run: |
+          ssh vm "mkdir -p $REMOTE_DIR"
+          scp docker-compose.yml vm:$REMOTE_DIR/docker-compose.yml
+
+      - name: Pull image and restart
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # token goes over stdin so it never shows up in a process list
+          echo "$GHCR_TOKEN" | ssh vm "docker login ghcr.io -u ${{ github.actor }} --password-stdin"
+          # Record the deployed image in this environment's .env (replacing the previous value), so
+          # restarts and manual `docker compose` commands on the VM reuse exactly this image instead
+          # of `:latest`, which may be a newer build that hasn't been approved for production yet.
+          ssh vm "cd $REMOTE_DIR && \
+            test -f .env || { echo '::error::$REMOTE_DIR/.env missing on VM'; exit 1; } && \
+            sed -i -e '/^CARBOT_IMAGE=/d' -e '\$a\\' .env && \
+            echo 'CARBOT_IMAGE=$IMAGE' >> .env && \
+            docker compose pull carbot && \
+            docker compose up -d --no-build --remove-orphans"
+
+      # Passes only when /health is Healthy (DB + Discord + commands registered)
+      # AND reports this commit's SHA, i.e. the new version is really live.
+      - name: Smoke test
+        run: |
+          echo "Image: \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
+          bash scripts/check-health.sh "${{ inputs.environment }}" "$REMOTE_DIR" 30 "$GITHUB_SHA"
+
+      # Removes images no container uses anymore. Images still running in either
+      # environment are kept; older versions stay in GHCR for rollbacks.
+      - name: Clean up old images
+        run: ssh vm "docker image prune -af" | tail -1
+
+      # The GITHUB_TOKEN used to log in expires when the job ends anyway,
+      # but don't leave it lying around in ~/.docker/config.json on the VM.
+      - name: Log out of GHCR on VM
+        if: always()
+        run: ssh vm "docker logout ghcr.io" || true

@@ -127,6 +127,7 @@ public class WebEndpointTests : IDisposable
         Assert.Equal("Unhealthy", root.GetProperty("status").GetString());
         Assert.Equal("Healthy", checks.GetProperty("database").GetProperty("status").GetString());
         Assert.Equal("Unhealthy", checks.GetProperty("discord").GetProperty("status").GetString());
+        Assert.False(checks.GetProperty("discord").GetProperty("data").GetProperty("commandsRegistered").GetBoolean());
         Assert.False(string.IsNullOrEmpty(root.GetProperty("version").GetString()));
     }
 
