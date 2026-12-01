@@ -24,6 +24,7 @@ POSTGRES_PASSWORD=change-me
 POSTGRES_DB=carbot
 DISCORD_TOKEN=
 TEST_SERVER=
+BOT_OWNER_IDS=
 CARBOT_CONNECTION_STRING=Host=db;Port=5432;Database=carbot;Username=carbot;Password=change-me
 ENV
   chmod 600 ~/carbot/.env

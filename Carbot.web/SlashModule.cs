@@ -10,15 +10,30 @@ public class SlashModule : InteractionModuleBase<SocketInteractionContext>
 {
     private readonly PromptStore _prompts;
 
-    private static readonly ulong[] OwnerIds = { 196629088151011328 }; // ancientcarbon
+    // Users who may manage prompts on any server, from BOT_OWNER_IDS in .env (comma-separated user IDs).
+    // Read on first use rather than at startup, so a local .env loaded by DiscordBotService is picked up.
+    private static readonly Lazy<HashSet<ulong>> OwnerIds =
+        new(() => ParseOwnerIds(Environment.GetEnvironmentVariable("BOT_OWNER_IDS")));
+
     public SlashModule(PromptStore prompts)
     {
         _prompts = prompts;
-        
     }
+
+    /// <summary>Parses a comma-separated list of Discord user IDs; blank or non-numeric entries are skipped.</summary>
+    internal static HashSet<ulong> ParseOwnerIds(string? value)
+    {
+        var ids = new HashSet<ulong>();
+        foreach (var part in (value ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (ulong.TryParse(part, out var id)) ids.Add(id);
+        }
+        return ids;
+    }
+
     private bool IsAdmin()
     {
-        if (OwnerIds.Contains(Context.User.Id))
+        if (OwnerIds.Value.Contains(Context.User.Id))
             return true;
         if (Context.User is SocketGuildUser guildUser)
         {

@@ -67,6 +67,10 @@ for key in POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB DISCORD_TOKEN TEST_SERVER
 done
 guild=$(getr TEST_SERVER)
 [ -z "$guild" ] || [[ "$guild" =~ ^[0-9]+$ ]] || fail "TEST_SERVER must be a numeric Discord server ID"
+# Optional, but the app silently skips entries it can't parse, so catch typos here.
+owners=$(getr BOT_OWNER_IDS)
+[ -z "$owners" ] || [[ "$owners" =~ ^[[:space:]]*[0-9]+([[:space:]]*,[[:space:]]*[0-9]+)*[[:space:]]*$ ]] \
+  || fail "BOT_OWNER_IDS must be a comma-separated list of numeric Discord user IDs"
 
 # 3. The connection string must point at the db container and match the Postgres settings
 cs=$(getr CARBOT_CONNECTION_STRING)
